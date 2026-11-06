@@ -410,7 +410,8 @@
       "display_name": "Nature Portfolio",
       "host_patterns": [
         "nature.com",
-        "*.nature.com"
+        "*.nature.com",
+        "www-nature-com.autorpa.cmu.edu.tw"
       ],
       "article_container_selectors": [
         "article",
@@ -447,7 +448,7 @@
       ],
       "status": "generic",
       "fixture": null,
-      "notes": "2026-09-03: captured 10.1038/s41581-025-00939-0 (a Publisher Correction). Container `article` resolved; a correction has no figures.",
+      "notes": "2026-09-03: captured 10.1038/s41581-025-00939-0 (a Publisher Correction). Container `article` resolved; a correction has no figures. 2026-10-08: exact CMU Nature proxy host shares this profile; CDN requests remain anonymous and limited to existing Nature asset origins.",
       "asset_origins": [
         "*.nature.com",
         "media.springernature.com"

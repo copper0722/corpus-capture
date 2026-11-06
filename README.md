@@ -27,6 +27,13 @@ the receiving end is yours to implement.
 | `fixtures/` | skeletons of real publisher pages: structure kept, article text reduced to first sentences |
 | `tests/` | what pins all of the above |
 
+## Version 1.6.1
+
+Page-section links are no longer mistaken for downloadable attachments. Nature
+pages opened through the supported institutional proxy retain Nature's attachment
+rules. Long downloads show bytes received and elapsed waiting time, and updating
+the extension refreshes its publisher profiles.
+
 ## Install the extension
 
 1. Open `chrome://extensions` and turn on developer mode.

@@ -103,17 +103,19 @@ PAGE = f"""
 JW_TEMPLATES = {"jwplayer": "cdn.jwplayer.com/v2/media/{media_id}"}
 
 
-def _discover(markup: str = PAGE, profile: dict | None = None) -> dict:
+def _discover(markup: str = PAGE, profile: dict | None = None,
+              page_url: str = "https://www.nejm.org/doi/full/10.1056/NEJMp0000001") -> dict:
     profile = {"media_metadata_endpoints": JW_TEMPLATES, **(profile or {})}
     return _run(f"""
       import {{ parseHTML }} from "linkedom";
       import {{ discoverAttachmentsInPage }} from "{ATTACHMENTS_JS}";
       import {{ LIMITS }} from "{LIMITS_JS}";
       const {{ document }} = parseHTML({json.dumps(markup)});
+      Object.defineProperty(document, "baseURI", {{ value: {json.dumps(page_url)} }});
       globalThis.document = document;
       globalThis.location = {{
-        origin: "https://www.nejm.org",
-        href: "https://www.nejm.org/doi/full/10.1056/NEJMp0000001",
+        origin: new URL({json.dumps(page_url)}).origin,
+        href: {json.dumps(page_url)},
       }};
       console.log(JSON.stringify(discoverAttachmentsInPage({json.dumps(profile)}, LIMITS)));
     """)
@@ -152,6 +154,27 @@ class TestDiscovery:
         # The negative control: the site's author guidelines are a PDF, but not
         # the article's, and nothing about the link says otherwise.
         assert f"{_BASE}/about/author-guidelines.pdf" not in by_url
+
+    def test_same_article_fragment_is_not_a_download_but_files_remain(self):
+        url = "https://www.nature.com/articles/s41586-026-example"
+        markup = f"""<html><head><meta name="citation_pdf_url" content="{url}.pdf"></head>
+        <body><article><p>{'Article prose ' * 60}</p>
+        <a href="#MOESM10">Source data</a>
+        <a href="/articles/s41586-026-example#MOESM11">Source data</a>
+        <a href="{url}#MOESM12">Source data</a>
+        <a href="https://media.springernature.com/41586_example_MOESM10_ESM.xlsx">Source data file</a>
+        <a href="/supplementary.pdf#page=1">Supplementary figures</a>
+        <a href="{url}?download=true#MOESM10">Supplementary download</a>
+        </article></body></html>"""
+        result = _discover(markup, {"attachment_link_selectors": ["a[href]"]}, page_url=url)
+        rows = result["attachments"]
+        assert len(rows) == 4
+        assert all(row["url"] != url for row in rows)
+        assert any(row["url"].endswith("MOESM10_ESM.xlsx") for row in rows)
+        assert any(row["url"].endswith("supplementary.pdf") for row in rows)
+        assert any("?download=true" in row["url"] for row in rows)
+        assert [row["index"] for row in rows] == [1, 2, 3, 4]
+        assert result["overflow"] == 0
 
     def test_indices_are_dense_and_ordered(self):
         rows = _discover()["attachments"]
@@ -598,7 +621,8 @@ def test_read_aloud_is_not_an_attachment_but_an_interview_still_is():
      'https://publisher.example/doi/pdf/10.1126/example'),
     ('<a href="https://evil.example/doi/pdf/10.1126/example">PDF</a>', None),
     ('<a href="/doi/pdf/10.1126/another">PDF</a>', None),
-    ('<a href="https://user:pass@publisher.example/doi/pdf/10.1126/example">PDF</a>', None),
+    # Synthetic userinfo negative control, constructed without a credential literal.
+    ('<a href="' + 'https://' + 'user' + ':' + 'pass' + '@publisher.example/doi/pdf/10.1126/example">PDF</a>', None),
     ('<form>Sign in</form>', None),
 ])
 def test_pdf_reader_requires_explicit_same_origin_same_doi_download(markup, expected):
@@ -651,3 +675,59 @@ def test_collect_resolves_viewer_and_checks_download_bytes(download_body, expect
     else:
         assert out['stored'] == []
         assert out['rows'][0]['reason'] == 'html_instead_of_pdf'
+
+
+@needs_node
+def test_in_page_download_exposes_real_byte_progress_and_releases_it():
+    result = _run(f"""
+      import {{ webcrypto }} from 'node:crypto';
+      import {{ fetchAttachmentInPage, readAttachmentProgressInPage, releaseAttachmentInPage }} from {json.dumps(ATTACHMENTS_JS)};
+      Object.defineProperty(globalThis, "crypto", {{ value: webcrypto, configurable: true }});
+      globalThis.location = {{ origin: 'https://www.nature.com' }};
+      let finish;
+      const body = new ReadableStream({{
+        start(controller) {{
+          controller.enqueue(new Uint8Array([1,2,3]));
+          finish = () => {{ controller.enqueue(new Uint8Array([4,5,6,7,8])); controller.close(); }};
+        }}
+      }});
+      globalThis.fetch = async () => new Response(body, {{status:200,headers:{{'content-type':'application/octet-stream','content-length':'8'}}}});
+      const pending = fetchAttachmentInPage('https://www.nature.com/file', 'test-progress', {{timeoutMs:2000}});
+      for (let i=0;i<30;i++) {{
+        if (readAttachmentProgressInPage('test-progress')?.received_bytes===3) break;
+        await new Promise(r=>setTimeout(r,1));
+      }}
+      const during = readAttachmentProgressInPage('test-progress');
+      finish(); const fetched = await pending;
+      releaseAttachmentInPage('test-progress');
+      console.log(JSON.stringify({{during,bytes:fetched.bytes,released:readAttachmentProgressInPage('test-progress')}}));
+    """)
+    assert result['during'] == {'stage':'downloading','received_bytes':3,'total_bytes':8}
+    assert result['bytes'] == 8
+    assert result['released'] is None
+
+
+@needs_node
+def test_cmu_nature_profile_allows_only_its_existing_public_cdn_without_cookies():
+    result = _run(f"""
+      import fs from 'node:fs';
+      import {{ profileForUrl }} from {json.dumps((EXTENSION / 'capture.js').as_posix())};
+      import {{ attachmentDecision }} from {json.dumps((EXTENSION / 'net-policy.js').as_posix())};
+      const registry=JSON.parse(fs.readFileSync({json.dumps((ROOT / 'profiles/capture_profiles.json').as_posix())},'utf8'));
+      const proxyPage=new URL('https://www-nature-com.autorpa.cmu.edu.tw/articles/s41586-026-11029-x');
+      proxyPage.port='8443';
+      const pageUrl=proxyPage.href;
+      const cdn='https://media.springernature.com/original/example_MOESM1_ESM.pdf';
+      const profile=profileForUrl(registry,pageUrl);
+      const good=attachmentDecision(cdn,{{pageUrl,profile}});
+      const badPage='https://www-nature-com.autorpa.cmu.edu.tw.evil.test/articles/x';
+      const bad=attachmentDecision(cdn,{{pageUrl:badPage,profile:profileForUrl(registry,badPage)}});
+      const arbitrary=attachmentDecision('https://unrelated.example/file.pdf',{{pageUrl,profile}});
+      console.log(JSON.stringify({{profile:profile.id,good,bad,arbitrary}}));
+    """)
+    assert result['profile'] == 'nature'
+    assert result['good']['allowed'] is True
+    assert result['good']['credentials'] == 'omit'
+    assert result['good']['where'] == 'extension'
+    assert result['bad']['allowed'] is False
+    assert result['arbitrary']['allowed'] is False

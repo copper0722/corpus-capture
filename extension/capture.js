@@ -79,10 +79,11 @@ export async function settings() {
 // so a capture still works while the receiver is unreachable, which is exactly
 // when the offline download path matters most.
 export async function profileRegistry({ refresh = false } = {}) {
-  const stored = await chrome.storage.local.get([PROFILES_KEY, PROFILES_FETCHED_KEY]);
+  const stored = await chrome.storage.local.get([PROFILES_KEY, PROFILES_FETCHED_KEY, "captureProfilesProducerVersion"]);
   const cached = stored[PROFILES_KEY];
   const age = Date.now() - Number(stored[PROFILES_FETCHED_KEY] || 0);
-  if (cached && !refresh && age < 6 * 60 * 60 * 1000) return cached;
+  if (cached && !refresh && stored.captureProfilesProducerVersion === EXTENSION_VERSION
+      && age < 6 * 60 * 60 * 1000) return cached;
   try {
     const { apiBase, serviceToken } = await settings();
     const response = await apiFetch("/api/v1/capture/profiles", { apiBase, serviceToken });
@@ -90,6 +91,7 @@ export async function profileRegistry({ refresh = false } = {}) {
     const registry = await response.json();
     await chrome.storage.local.set({
       [PROFILES_KEY]: registry, [PROFILES_FETCHED_KEY]: Date.now(),
+      captureProfilesProducerVersion: EXTENSION_VERSION,
     });
     return registry;
   } catch (_) {

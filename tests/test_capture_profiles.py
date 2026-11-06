@@ -104,6 +104,7 @@ class TestResolution:
             ("https://www.ovid.com/jnls/kidney360/fulltext/x", "lww"),
             ("https://jamanetwork.com/journals/jama/fullarticle/1", "jama"),
             ("https://www.nature.com/articles/s41581-026-1", "nature"),
+            ("https://www-nature-com.autorpa.cmu.edu.tw:8443/articles/s41586-026-11029-x", "nature"),
             ("https://pmc.ncbi.nlm.nih.gov/articles/PMC1/", "pmc"),
         ],
     )

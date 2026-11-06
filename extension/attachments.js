@@ -127,6 +127,16 @@ export function discoverAttachmentsInPage(profile, limits) {
     }
   };
   const add = (kind, raw, label, source, extra) => {
+    // Nature links figure "Source data" to this article's #MOESM section.
+    // A fragment selects page content; dropping it and downloading the article
+    // creates a false missing-file row. Apply before both generic/profile
+    // discovery. A real file's #page fragment or a different query stays valid.
+    try {
+      const target = new URL(String(raw || "").trim(), document.baseURI);
+      const current = new URL(location.href);
+      if (target.hash && target.origin === current.origin
+          && target.pathname === current.pathname && target.search === current.search) return false;
+    } catch (_) { /* The ordinary URL validator below reports invalid input. */ }
     const found = abs(raw);
     if (!found) return false;
     const href = identity(found);
@@ -336,6 +346,8 @@ export async function fetchAttachmentInPage(url, token, options) {
     { cap: 256 * 1024 * 1024, timeoutMs: 600000, allowedOrigins: [] }, options || {}
   );
   const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const progressStore = (globalThis.__corpusCaptureAttachmentProgress = globalThis.__corpusCaptureAttachmentProgress || {});
+  const progress = progressStore[token] = { stage: "waiting", received_bytes: 0, total_bytes: 0 };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
   try {
@@ -361,6 +373,8 @@ export async function fetchAttachmentInPage(url, token, options) {
       return { ok: false, reason: "too_large", bytes: declared };
     }
     const type = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    progress.stage = "downloading";
+    progress.total_bytes = declared;
     const chunks = [];
     let total = 0;
     const reader = response.body && response.body.getReader ? response.body.getReader() : null;
@@ -369,11 +383,13 @@ export async function fetchAttachmentInPage(url, token, options) {
       if (buffer.length > opts.cap) return { ok: false, reason: "too_large", bytes: buffer.length };
       chunks.push(buffer);
       total = buffer.length;
+      progress.received_bytes = total;
     } else {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         total += value.length;
+        progress.received_bytes = total;
         if (total > opts.cap) {
           controller.abort();
           return { ok: false, reason: "too_large", bytes: total };
@@ -391,6 +407,7 @@ export async function fetchAttachmentInPage(url, token, options) {
       offset += chunk.length;
     }
     chunks.length = 0;
+    progress.stage = "verifying";
     const digest = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
     const head = hex(bytes.subarray(0, Math.min(16, bytes.length)));
     const store = (globalThis.__corpusCaptureAttachments = globalThis.__corpusCaptureAttachments || {});
@@ -428,6 +445,12 @@ export function pdfDownloadInPage(token, viewerUrl) {
   return null;
 }
 
+/** Byte counts only: the extension can report a long fetch while it awaits bytes. */
+export function readAttachmentProgressInPage(token) {
+  const progress = (globalThis.__corpusCaptureAttachmentProgress || {})[token];
+  return progress ? { ...progress } : null;
+}
+
 /** One base64 slice of a parked attachment. Runs inside the page. */
 export async function readAttachmentChunkInPage(token, offset, length) {
   const store = globalThis.__corpusCaptureAttachments || {};
@@ -446,6 +469,7 @@ export function releaseAttachmentInPage(token) {
   const store = globalThis.__corpusCaptureAttachments || {};
   const held = Boolean(store[token]);
   delete store[token];
+  delete (globalThis.__corpusCaptureAttachmentProgress || {})[token];
   return held;
 }
 
@@ -580,7 +604,7 @@ async function pullFromPage(tabId, token, total) {
   return bytes;
 }
 
-async function fetchInExtension(url, cap, timeoutMs) {
+async function fetchInExtension(url, cap, timeoutMs, onBytes = () => {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -599,6 +623,7 @@ async function fetchInExtension(url, cap, timeoutMs) {
       return { ok: false, reason: "too_large", bytes: declared };
     }
     const type = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    onBytes({ stage: "downloading", received_bytes: 0, total_bytes: declared });
     const chunks = [];
     let total = 0;
     const reader = response.body && response.body.getReader ? response.body.getReader() : null;
@@ -612,6 +637,7 @@ async function fetchInExtension(url, cap, timeoutMs) {
         const { done, value } = await reader.read();
         if (done) break;
         total += value.length;
+        onBytes({ stage: "downloading", received_bytes: total, total_bytes: declared });
         if (total > cap) {
           controller.abort();
           return { ok: false, reason: "too_large", bytes: total };
@@ -760,6 +786,26 @@ export async function collectAttachments({
     if (candidate.nejmdo) row.nejmdo = candidate.nejmdo;
     if (onProgress) onProgress(row, "fetching", position, discovered.length);
     const token = `att-${crypto.randomUUID()}`;
+    const started = Date.now();
+    let transfer = { stage: "waiting", received_bytes: 0, total_bytes: 0 };
+    let phase = "fetching";
+    let progressBusy = false;
+    let pageFetch = false;
+    let progressActive = true;
+    const reportProgress = async () => {
+      if (!onProgress || progressBusy || !progressActive) return;
+      progressBusy = true;
+      try {
+        if (pageFetch && phase === "fetching") {
+          const observed = await inject(tabId, readAttachmentProgressInPage, [token]);
+          if (observed) transfer = observed;
+        }
+        if (!progressActive) return;
+        onProgress({ ...row, ...transfer, elapsed_ms: Date.now() - started }, phase, position, discovered.length);
+      } catch (_) { /* The fetch reports its own failure; progress cannot abort it. */ }
+      finally { progressBusy = false; }
+    };
+    const progressTimer = onProgress ? setInterval(reportProgress, 1000) : null;
     try {
       if (candidate.resolver === "hls") {
         rows.push({ ...row, status: "failed", reason: "hls_not_supported" });
@@ -792,11 +838,12 @@ export async function collectAttachments({
           rows.push(duplicateOf(row, byUrl.get(decision.url)));
           continue;
         }
+        pageFetch = decision.where === "page";
         fetched = decision.where === "page"
           ? await inject(tabId, fetchAttachmentInPage, [decision.url, token, {
             cap: LIMITS.maxAttachmentBytes, timeoutMs: LIMITS.attachmentTimeoutMs, allowedOrigins,
           }])
-          : await fetchInExtension(decision.url, LIMITS.maxAttachmentBytes, LIMITS.attachmentTimeoutMs);
+          : await fetchInExtension(decision.url, LIMITS.maxAttachmentBytes, LIMITS.attachmentTimeoutMs, (value) => { transfer = value; });
       }
       if (!fetched || !fetched.ok) {
         rows.push({ ...row, status: "failed", reason: (fetched && fetched.reason) || "fetch_failed", ...(fetched && fetched.bytes ? { bytes: fetched.bytes } : {}) });
@@ -852,6 +899,7 @@ export async function collectAttachments({
         ext: extensionFor(fetched.type, row.url),
         final_url: fetched.final_url || row.url,
       };
+      phase = "storing";
       if (onProgress) onProgress(meta, "storing", position, discovered.length);
       const stored = await sink(meta, bytes);
       rows.push({ ...meta, status: "captured", payload_name: String((stored && stored.payload_name) || "") });
@@ -862,6 +910,8 @@ export async function collectAttachments({
     } catch (error) {
       rows.push({ ...row, status: "failed", reason: `error:${String((error && error.message) || error)}`.slice(0, 160) });
     } finally {
+      progressActive = false;
+      if (progressTimer !== null) clearInterval(progressTimer);
       try { await inject(tabId, releaseAttachmentInPage, [token]); } catch (_) { /* the page may have gone */ }
     }
   }
