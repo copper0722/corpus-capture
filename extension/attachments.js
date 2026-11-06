@@ -366,7 +366,13 @@ export async function fetchAttachmentInPage(url, token, options) {
       controller.abort();
       return { ok: false, reason: "redirected_off_origin", final_url: response.url };
     }
-    if (!response.ok) return { ok: false, reason: `http_${response.status}`, final_url: response.url };
+    if (!response.ok) {
+      // Cloudflare answers a script's request with a managed challenge (403,
+      // `cf-mitigated: challenge`) when it has not yet cleared the browser.
+      // That is not a paywall and not a missing file; the extension can act on it.
+      const challenged = String(response.headers.get("cf-mitigated") || "").toLowerCase() === "challenge";
+      return { ok: false, reason: challenged ? "cloudflare_challenge" : `http_${response.status}`, final_url: response.url };
+    }
     const declared = Number(response.headers.get("content-length") || 0);
     if (declared > opts.cap) {
       controller.abort();
@@ -616,7 +622,10 @@ async function fetchInExtension(url, cap, timeoutMs, onBytes = () => {}) {
     } catch (error) {
       return { ok: false, reason: error && error.name === "AbortError" ? "timeout" : "fetch_failed" };
     }
-    if (!response.ok) return { ok: false, reason: `http_${response.status}`, final_url: response.url };
+    if (!response.ok) {
+      const challenged = String(response.headers.get("cf-mitigated") || "").toLowerCase() === "challenge";
+      return { ok: false, reason: challenged ? "cloudflare_challenge" : `http_${response.status}`, final_url: response.url };
+    }
     const declared = Number(response.headers.get("content-length") || 0);
     if (declared > cap) {
       controller.abort();
@@ -749,6 +758,73 @@ async function resolveVideo(tabId, candidate, { pageUrl, profile }) {
   return { ok: true, url: decision.url, media_id: mediaId, title: String((media && media.title) || "").slice(0, 200) };
 }
 
+//: How a Cloudflare challenge is cleared: the browser visits the file's own URL
+//: in a background tab, which a real browser passes, and the page's request is
+//: then repeated with the clearance cookie it earned. Measured 2026-11-06 on
+//: science.org: the page's fetch() answered 403 + `cf-mitigated: challenge`
+//: before the visit and 200 + a PDF after it.
+export const CHALLENGE_CLEARANCE = {
+  intervalMs: 3000, surfaceAfterMs: 20000, timeoutMs: 90000,
+};
+
+/**
+ * The URL to visit in the background tab. `download` parameters are dropped: a
+ * visit to `...?download=true` is saved to the Downloads folder by the browser,
+ * which leaves a stray copy of every challenged PDF. Same origin and path, so
+ * the clearance lands on the host the page's fetch will use.
+ */
+export function challengeVisitUrl(url) {
+  const target = new URL(url);
+  if (!/^https?:$/.test(target.protocol) || target.username || target.password) {
+    throw new Error("challenge_visit_url_refused");
+  }
+  for (const key of [...target.searchParams.keys()]) {
+    if (/^(download|dl|attachment)$/i.test(key)) target.searchParams.delete(key);
+  }
+  target.hash = "";
+  return target.href;
+}
+
+/**
+ * Repeat `attempt()` until it stops answering `cloudflare_challenge`, while a
+ * tab visits `url` so the browser can pass the challenge. Resolves to the last
+ * attempt's result; it never throws for a challenge that stays up, and it
+ * always closes the tab it opened. A challenge that needs a click is not
+ * visible in a background tab, so after `surfaceAfterMs` the tab is brought
+ * forward once and the reader can answer it. `opener` returns focus to the
+ * article tab when the helper tab closes.
+ */
+export async function clearCloudflareChallenge({
+  url, openerTabId, attempt, tabs = globalThis.chrome && globalThis.chrome.tabs,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now = () => Date.now(), onWaiting = () => {},
+  intervalMs = CHALLENGE_CLEARANCE.intervalMs,
+  surfaceAfterMs = CHALLENGE_CLEARANCE.surfaceAfterMs,
+  timeoutMs = CHALLENGE_CLEARANCE.timeoutMs,
+}) {
+  const visit = challengeVisitUrl(url);
+  const tab = await tabs.create({ url: visit, active: false, openerTabId });
+  const started = now();
+  let surfaced = false;
+  let result = { ok: false, reason: "cloudflare_challenge" };
+  try {
+    for (;;) {
+      await sleep(intervalMs);
+      result = await attempt();
+      if (result && (result.ok || result.reason !== "cloudflare_challenge")) return result;
+      const waited = now() - started;
+      if (waited >= timeoutMs) return result;
+      if (!surfaced && waited >= surfaceAfterMs) {
+        surfaced = true;
+        try { await tabs.update(tab.id, { active: true }); } catch (_) { /* the tab may be gone */ }
+      }
+      onWaiting(waited);
+    }
+  } finally {
+    try { await tabs.remove(tab.id); } catch (_) { /* already closed */ }
+  }
+}
+
 /**
  * Fetch every discovered attachment and hand each one to `sink`.
  *
@@ -791,6 +867,7 @@ export async function collectAttachments({
     let phase = "fetching";
     let progressBusy = false;
     let pageFetch = false;
+    let challenge = false;
     let progressActive = true;
     const reportProgress = async () => {
       if (!onProgress || progressBusy || !progressActive) return;
@@ -801,7 +878,7 @@ export async function collectAttachments({
           if (observed) transfer = observed;
         }
         if (!progressActive) return;
-        onProgress({ ...row, ...transfer, elapsed_ms: Date.now() - started }, phase, position, discovered.length);
+        onProgress({ ...row, ...transfer, ...(challenge ? { challenge: true } : {}), elapsed_ms: Date.now() - started }, phase, position, discovered.length);
       } catch (_) { /* The fetch reports its own failure; progress cannot abort it. */ }
       finally { progressBusy = false; }
     };
@@ -839,11 +916,19 @@ export async function collectAttachments({
           continue;
         }
         pageFetch = decision.where === "page";
+        const fetchInTab = () => inject(tabId, fetchAttachmentInPage, [decision.url, token, {
+          cap: LIMITS.maxAttachmentBytes, timeoutMs: LIMITS.attachmentTimeoutMs, allowedOrigins,
+        }]);
         fetched = decision.where === "page"
-          ? await inject(tabId, fetchAttachmentInPage, [decision.url, token, {
-            cap: LIMITS.maxAttachmentBytes, timeoutMs: LIMITS.attachmentTimeoutMs, allowedOrigins,
-          }])
+          ? await fetchInTab()
           : await fetchInExtension(decision.url, LIMITS.maxAttachmentBytes, LIMITS.attachmentTimeoutMs, (value) => { transfer = value; });
+        if (decision.where === "page" && fetched && fetched.reason === "cloudflare_challenge") {
+          challenge = true;
+          try {
+            fetched = await clearCloudflareChallenge({ url: decision.url, openerTabId: tabId, attempt: fetchInTab });
+          } catch (_) { /* no tabs API or a refused URL: the typed reason stands */ }
+          challenge = false;
+        }
       }
       if (!fetched || !fetched.ok) {
         rows.push({ ...row, status: "failed", reason: (fetched && fetched.reason) || "fetch_failed", ...(fetched && fetched.bytes ? { bytes: fetched.bytes } : {}) });

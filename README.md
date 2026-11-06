@@ -27,6 +27,16 @@ the receiving end is yours to implement.
 | `fixtures/` | skeletons of real publisher pages: structure kept, article text reduced to first sentences |
 | `tests/` | what pins all of the above |
 
+## Version 1.6.2
+
+A publisher file that Cloudflare holds behind a browser check (a 403 with
+`cf-mitigated: challenge`) is no longer reported as a plain `http_403`. The
+extension opens the file's own address in a background tab, which a real browser
+passes, repeats the request once the check is cleared, and closes the tab. A
+check that needs a click brings the tab forward once. A plain 403 (a paywall or a
+missing file) still fails at once and opens nothing; a check that never clears is
+recorded as `cloudflare_challenge`.
+
 ## Version 1.6.1
 
 Page-section links are no longer mistaken for downloadable attachments. Nature

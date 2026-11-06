@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Fixed (extension 1.6.2, Cloudflare-held attachments)
+
+- science.org began answering a script's request for `/doi/pdf/...` with a
+  Cloudflare managed challenge (403, `cf-mitigated: challenge`), so the PDF row
+  read `http_403` while the article HTML was captured. The attachment fetch now
+  names that case `cloudflare_challenge`, visits the file's address (without any
+  `download` parameter, which would leave a stray copy in Downloads) in a
+  background tab, retries once the challenge is cleared and closes the tab. After
+  20 s the tab is brought forward once so a reader can answer a visible check; at
+  90 s the row fails with the typed reason. A plain 403 opens nothing.
+- Port of the 1.6.1 edits that had been made in the consuming repository only
+  (Nature fragment links, byte progress, CMU Nature host, profile cache).
+
 ### Added and fixed (extension 1.6.0, complete capture and held-work card)
 
 - Preserve a featured article's configured hero block and capture a

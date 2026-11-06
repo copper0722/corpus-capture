@@ -731,3 +731,157 @@ def test_cmu_nature_profile_allows_only_its_existing_public_cdn_without_cookies(
     assert result['good']['where'] == 'extension'
     assert result['bad']['allowed'] is False
     assert result['arbitrary']['allowed'] is False
+
+
+@needs_node
+@pytest.mark.parametrize('headers, expected', [
+    ({'cf-mitigated': 'challenge'}, 'cloudflare_challenge'),
+    ({}, 'http_403'),
+    ({'cf-mitigated': 'something-else'}, 'http_403'),
+])
+def test_in_page_fetch_names_a_cloudflare_challenge_and_only_that(headers, expected):
+    out = _run(f"""
+      import {{ fetchAttachmentInPage }} from {json.dumps(ATTACHMENTS_JS)};
+      globalThis.location = {{ origin: 'https://www.science.org' }};
+      globalThis.fetch = async () => new Response('<html>Just a moment...</html>',
+        {{ status: 403, headers: {json.dumps({**headers, 'content-type': 'text/html'})} }});
+      const result = await fetchAttachmentInPage('https://www.science.org/doi/pdf/10.1126/x', 'tok', {{ timeoutMs: 1000 }});
+      console.log(JSON.stringify(result));
+    """)
+    assert out['ok'] is False
+    assert out['reason'] == expected
+
+
+@needs_node
+def test_challenge_visit_url_drops_only_download_parameters():
+    out = _run(f"""
+      import {{ challengeVisitUrl }} from {json.dumps(ATTACHMENTS_JS)};
+      const refused = (u) => {{ try {{ challengeVisitUrl(u); return false; }} catch (_) {{ return true; }} }};
+      console.log(JSON.stringify({{
+        a: challengeVisitUrl('https://www.science.org/doi/pdf/10.1126/x?download=true'),
+        b: challengeVisitUrl('https://www.science.org/doi/pdf/10.1126/x?file=a.pdf&DL=1#page=2'),
+        c: challengeVisitUrl('https://www.science.org/doi/pdf/10.1126/x'),
+        ftp: refused('ftp://example.org/x.pdf'),
+        creds: refused('https://' + 'u' + ':' + 'p' + '@www.science.org/x.pdf'),
+      }}));
+    """)
+    assert out['a'] == 'https://www.science.org/doi/pdf/10.1126/x'
+    assert out['b'] == 'https://www.science.org/doi/pdf/10.1126/x?file=a.pdf'
+    assert out['c'] == 'https://www.science.org/doi/pdf/10.1126/x'
+    assert out['ftp'] is True and out['creds'] is True
+
+
+_CLEAR_HARNESS = """
+  import { clearCloudflareChallenge } from __ATTACHMENTS_JS__;
+  const log = [];
+  let clock = 0;
+  const tabs = {
+    create: async (o) => { log.push(['create', o]); return { id: 77 }; },
+    update: async (id, o) => { log.push(['update', id, o]); },
+    remove: async (id) => { log.push(['remove', id]); },
+  };
+  const sleep = async (ms) => { clock += ms; };
+  const now = () => clock;
+""".replace("__ATTACHMENTS_JS__", json.dumps(ATTACHMENTS_JS))
+
+
+@needs_node
+def test_clear_challenge_retries_until_the_browser_has_cleared_it():
+    out = _run(_CLEAR_HARNESS + """
+      let calls = 0;
+      const result = await clearCloudflareChallenge({
+        url: 'https://www.science.org/doi/pdf/10.1126/x?download=true', openerTabId: 5, tabs, sleep, now,
+        attempt: async () => (++calls < 3 ? { ok: false, reason: 'cloudflare_challenge' } : { ok: true, bytes: 9 }),
+      });
+      console.log(JSON.stringify({ result, calls, log }));
+    """)
+    assert out['result'] == {'ok': True, 'bytes': 9}
+    assert out['calls'] == 3
+    assert out['log'][0] == ['create', {'url': 'https://www.science.org/doi/pdf/10.1126/x', 'active': False, 'openerTabId': 5}]
+    assert out['log'][-1] == ['remove', 77]
+    assert not any(entry[0] == 'update' for entry in out['log']), 'cleared in time: the tab never had to surface'
+
+
+@needs_node
+def test_clear_challenge_surfaces_the_tab_once_gives_up_and_always_closes_it():
+    out = _run(_CLEAR_HARNESS + """
+      let calls = 0;
+      const result = await clearCloudflareChallenge({
+        url: 'https://www.science.org/doi/pdf/10.1126/x', openerTabId: 5, tabs, sleep, now,
+        attempt: async () => { calls += 1; return { ok: false, reason: 'cloudflare_challenge' }; },
+      });
+      console.log(JSON.stringify({ result, calls, clock, log }));
+    """)
+    assert out['result'] == {'ok': False, 'reason': 'cloudflare_challenge'}
+    assert out['clock'] <= 90000 + 3000
+    updates = [entry for entry in out['log'] if entry[0] == 'update']
+    assert updates == [['update', 77, {'active': True}]]
+    assert out['log'][-1] == ['remove', 77]
+
+
+@needs_node
+def test_clear_challenge_stops_on_a_different_failure_and_closes_the_tab():
+    out = _run(_CLEAR_HARNESS + """
+      const result = await clearCloudflareChallenge({
+        url: 'https://www.science.org/doi/pdf/10.1126/x', openerTabId: 5, tabs, sleep, now,
+        attempt: async () => ({ ok: false, reason: 'http_404' }),
+      });
+      console.log(JSON.stringify({ result, log }));
+    """)
+    assert out['result']['reason'] == 'http_404'
+    assert out['log'][-1] == ['remove', 77]
+
+
+@needs_node
+@needs_dom
+@pytest.mark.parametrize('challenge_header, expected_status, expected_tabs', [
+    ('challenge', 'captured', 1),
+    (None, 'failed', 0),
+])
+def test_collect_clears_a_cloudflare_challenge_then_stores_the_pdf(challenge_header, expected_status, expected_tabs):
+    out = _run(f"""
+      import {{ DOMParser }} from "linkedom";
+      import {{ webcrypto }} from "node:crypto";
+      import {{ collectAttachments, CHALLENGE_CLEARANCE }} from {json.dumps(ATTACHMENTS_JS)};
+      globalThis.DOMParser = DOMParser;
+      Object.defineProperty(globalThis, "crypto", {{ value: webcrypto, configurable: true }});
+      globalThis.location = {{ origin: "https://www.science.org" }};
+      CHALLENGE_CLEARANCE.intervalMs = 1;
+      let cleared = false;
+      const tabsCreated = [], tabsRemoved = [], stored = [], fetched = [];
+      globalThis.chrome = {{
+        scripting: {{ executeScript: async (s) => [{{ result: await s.func(...s.args) }}] }},
+        tabs: {{
+          create: async (o) => {{ tabsCreated.push(o); cleared = true; return {{ id: 9 }}; }},
+          update: async () => {{}}, remove: async (id) => {{ tabsRemoved.push(id); }},
+        }},
+      }};
+      globalThis.fetch = async (url) => {{
+        fetched.push(url);
+        const headers = {{ 'content-type': cleared ? 'application/pdf' : 'text/html' }};
+        if (!cleared && {json.dumps(challenge_header)}) headers['cf-mitigated'] = {json.dumps(challenge_header)};
+        const response = new Response(cleared ? '%PDF-1.7 synthetic' : 'Just a moment...',
+          {{ status: cleared ? 200 : 403, headers }});
+        Object.defineProperty(response, 'url', {{ value: url }});
+        return response;
+      }};
+      const rows = await collectAttachments({{
+        tabId: 1, pageUrl: "https://www.science.org/doi/10.1126/x", profile: {{}},
+        discovered: [{{ index: 1, kind: 'pdf', url: 'https://www.science.org/doi/pdf/10.1126/x?download=true', source: 'anchor' }}],
+        sink: async (meta, bytes) => {{ stored.push(new TextDecoder().decode(bytes)); return {{ payload_name: 'source.pdf' }}; }},
+      }});
+      console.log(JSON.stringify({{ rows, tabsCreated, tabsRemoved, stored, fetched: fetched.length,
+        retained: Object.keys(globalThis.__corpusCaptureAttachments || {{}}) }}));
+    """)
+    assert out['rows'][0]['status'] == expected_status
+    assert len(out['tabsCreated']) == expected_tabs
+    assert out['tabsRemoved'] == ([9] if expected_tabs else [])
+    assert out['retained'] == []
+    if expected_status == 'captured':
+        assert out['stored'] == ['%PDF-1.7 synthetic']
+        assert out['tabsCreated'][0] == {'url': 'https://www.science.org/doi/pdf/10.1126/x', 'active': False, 'openerTabId': 1}
+        assert out['fetched'] == 2
+    else:
+        # A plain 403 is a paywall or a missing file: no tab is opened for it.
+        assert out['rows'][0]['reason'] == 'http_403'
+        assert out['fetched'] == 1

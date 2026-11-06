@@ -97,7 +97,7 @@ export async function runCapture(tabId, {
       const received = Number(row.received_bytes || 0);
       const transfer = received
         ? `，已下載 ${(received / 1024 / 1024).toFixed(1)} MB${row.total_bytes ? ` / ${(row.total_bytes / 1024 / 1024).toFixed(1)} MB` : ""}`
-        : (row.elapsed_ms && stage === "fetching" ? "，等待網站回應" : "");
+        : (row.challenge ? "，網站要求驗證，背景分頁處理中" : (row.elapsed_ms && stage === "fetching" ? "，等待網站回應" : ""));
       onStatus(`${prefix}附件 ${position + 1}/${total}：${stage === "storing" ? "存入" : "抓取"} ${what}${size}${transfer}${elapsed}…`);
       onRow(rows);
     },
