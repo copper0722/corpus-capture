@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Fixed (extension 1.6.3, Nature supplementary files)
+
+- A Nature article's Supplementary Information, Reporting Summary and Peer Review
+  File were each recorded as `off_origin`. Nature serves them from
+  `static-content.springer.com`, which is neither the page's origin nor one of
+  the profile's asset origins, and the network policy fetches an attachment only
+  from those. The `nature` profile now names that one exact host in
+  `attachment_origins`, so the files are fetched by the extension anonymously,
+  without the reader's cookies. No wildcard was added, no other profile changed,
+  and the policy code is unchanged. Measured 2026-11-12 on 10.1038/s41586-026-11237-5:
+  three `MOESM*_ESM.pdf` files, each answering a plain request with `application/pdf`
+  and no redirect.
+- A profile's own `attachment_origins` replaces the generic list instead of
+  extending it. The `nature` profile therefore restates the generic JW Player
+  origins it inherited until now; its effective list gained exactly one host.
+- Profiles reach the extension from the receiver, which the extension caches for
+  six hours (and refreshes when it is reloaded at a new version). A change to
+  the registry shows in the side panel once the receiver serves it.
+
 ### Fixed (extension 1.6.2, Cloudflare-held attachments)
 
 - science.org began answering a script's request for `/doi/pdf/...` with a

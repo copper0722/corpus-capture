@@ -448,10 +448,17 @@
       ],
       "status": "generic",
       "fixture": null,
-      "notes": "2026-09-03: captured 10.1038/s41581-025-00939-0 (a Publisher Correction). Container `article` resolved; a correction has no figures. 2026-10-08: exact CMU Nature proxy host shares this profile; CDN requests remain anonymous and limited to existing Nature asset origins.",
+      "notes": "2026-09-03: captured 10.1038/s41581-025-00939-0 (a Publisher Correction). Container `article` resolved; a correction has no figures. 2026-10-08: exact CMU Nature proxy host shares this profile; CDN requests remain anonymous and limited to existing Nature asset origins. 2026-11-12: a Nature article's supplementary files (Supplementary Information, Reporting Summary, Peer Review File: MOESM1..3_ESM.pdf) are served from static-content.springer.com, which is neither the page origin nor a Nature asset origin, so each was refused as off_origin. That one exact host is now named in attachment_origins (fetched anonymously, no cookies). A profile's own attachment_origins replaces the generic list instead of extending it, so the generic JW Player origins are restated here to keep Nature's existing video behaviour.",
       "asset_origins": [
         "*.nature.com",
         "media.springernature.com"
+      ],
+      "attachment_origins": [
+        "static-content.springer.com",
+        "cdn.jwplayer.com",
+        "*.jwplatform.com",
+        "*.jwpsrv.com",
+        "*.jwpcdn.com"
       ]
     },
     {

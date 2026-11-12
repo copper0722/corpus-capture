@@ -250,7 +250,7 @@
         },
         "attachment_origins": {
           "$ref": "#/$defs/selectorList",
-          "description": "Hosts an ATTACHMENT may be fetched from anonymously when it is not on the page's origin, such as the publisher's video CDN. Never receives the reader's cookies."
+          "description": "Hosts an ATTACHMENT may be fetched from anonymously when it is not on the page's origin, such as the publisher's video CDN or the host it serves supplementary files from. Never receives the reader's cookies. A profile's own list replaces the generic list instead of extending it, so restate any generic origin the profile still needs."
         },
         "media_metadata_endpoints": {
           "description": "Per-resolver metadata endpoints for embedded players: host and path, with a {media_id} placeholder and no scheme (the registry names no URLs; the extension supplies https). Publisher knowledge, kept here so the extension ships no third-party endpoint.",

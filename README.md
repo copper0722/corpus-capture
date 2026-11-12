@@ -27,6 +27,17 @@ the receiving end is yours to implement.
 | `fixtures/` | skeletons of real publisher pages: structure kept, article text reduced to first sentences |
 | `tests/` | what pins all of the above |
 
+## Version 1.6.3
+
+A paper's supplementary files on Nature (Supplementary Information, Reporting
+Summary, Peer Review File) are captured again. Nature serves them from
+`static-content.springer.com`, a host the network policy did not know, so each
+one was listed as `off_origin`. The `nature` profile now names that one host
+for attachments; the files are fetched anonymously, with no cookies, and
+nothing else about what is fetched has changed. Profiles reach the extension
+from the receiver, so the side panel shows the change once the receiver serves
+the updated registry.
+
 ## Version 1.6.2
 
 A publisher file that Cloudflare holds behind a browser check (a 403 with

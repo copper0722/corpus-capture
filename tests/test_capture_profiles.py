@@ -132,6 +132,51 @@ class TestResolution:
         assert profile_for_url("")["id"] == "generic"
 
 
+class TestNatureSupplementaryHost:
+    """Nature serves a paper's supplementary files from the Springer static host.
+
+    The registry has to say so, because the network policy fetches an attachment
+    only from the page's origin or from a host the profile names.
+    """
+
+    URL = "https://www.nature.com/articles/s41586-026-11237-5"
+    HOST = "static-content.springer.com"
+
+    @staticmethod
+    def _nature() -> dict:
+        return next(p for p in load_registry()["profiles"] if p["id"] == "nature")
+
+    def test_the_springer_static_host_is_named_by_its_exact_host(self):
+        effective = profile_for_url(self.URL)
+        assert effective["id"] == "nature"
+        assert self.HOST in effective["attachment_origins"]
+
+    def test_nature_adds_that_one_host_and_no_pattern_beyond_it(self):
+        generic = load_registry()["generic"]["attachment_origins"]
+        own = [origin for origin in self._nature()["attachment_origins"] if origin not in generic]
+        assert own == [self.HOST]
+
+    def test_nature_keeps_every_attachment_origin_it_would_have_inherited(self):
+        """A profile's own list replaces the generic one instead of extending it.
+        Naming the Springer host alone would have dropped the video origins."""
+
+        generic = load_registry()["generic"]["attachment_origins"]
+        assert generic, "the generic list is the thing being preserved"
+        assert set(generic) <= set(self._nature()["attachment_origins"])
+
+    def test_the_projection_the_extension_fetches_carries_it(self):
+        """The extension never reads the registry file; it reads this payload."""
+
+        nature = next(p for p in public_registry()["profiles"] if p["id"] == "nature")
+        assert self.HOST in nature["attachment_origins"]
+
+    @pytest.mark.parametrize(
+        "url", ["https://www.nejm.org/doi/full/10.1056/x", "https://some-journal.example/a"]
+    )
+    def test_a_profile_that_does_not_name_the_host_does_not_get_it(self, url):
+        assert self.HOST not in profile_for_url(url)["attachment_origins"]
+
+
 class TestPublicProjection:
     """What the extension fetches. It will be published, so it carries no paths."""
 

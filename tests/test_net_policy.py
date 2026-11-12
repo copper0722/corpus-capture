@@ -20,7 +20,9 @@ from pathlib import Path
 
 import pytest
 
-EXTENSION = Path(__file__).resolve().parents[1] / "extension"
+ROOT = Path(__file__).resolve().parents[1]
+EXTENSION = ROOT / "extension"
+REGISTRY = ROOT / "profiles" / "capture_profiles.json"
 
 
 def _node() -> str | None:
@@ -160,6 +162,137 @@ class TestWhatMayBeFetched:
             page="https://example.org/a", profile={"asset_origins": ["*.nejm.org"]},
         )
         assert [d["allowed"] for d in decisions] == [False, False]
+
+
+def _effective(urls, *, page, decide="attachmentDecision"):
+    """What the shipped extension decides for each URL, on `page`.
+
+    The profile is NOT hand-built. It is what the extension's own
+    `profileForUrl` resolves from the shipped registry file, because a profile
+    written into the test would keep passing after the registry stopped saying it.
+    """
+
+    capture_js = (EXTENSION / "capture.js").as_posix()
+    policy_js = (EXTENSION / "net-policy.js").as_posix()
+    script = f"""
+      import fs from "node:fs";
+      import {{ profileForUrl }} from "{capture_js}";
+      import {{ assetDecision, attachmentDecision }} from "{policy_js}";
+      const registry = JSON.parse(fs.readFileSync({json.dumps(REGISTRY.as_posix())}, "utf8"));
+      const pageUrl = {json.dumps(page)};
+      const profile = profileForUrl(registry, pageUrl);
+      const decide = {decide};
+      console.log(JSON.stringify({{
+        profile: profile.id,
+        decisions: {json.dumps(list(urls))}.map((url) => decide(url, {{ pageUrl, profile }})),
+      }}));
+    """
+    return _run(script)
+
+
+# A real Nature article (2026-11-11) whose Supplementary Information, Reporting
+# Summary and Peer Review File are served from the Springer static host, not
+# from nature.com and not from the media CDN the profile already named. The
+# reader's panel listed all three as "off_origin".
+ESM_HOST = "static-content.springer.com"
+ESM_PATH = "/esm/art%3A10.1038%2Fs41586-026-11237-5/MediaObjects/"
+NATURE_PAGE = "https://www.nature.com/articles/s41586-026-11237-5"
+CMU_NATURE_PAGE = "https://www-nature-com.autorpa.cmu.edu.tw:8443/articles/s41586-026-11029-x"
+
+
+def _esm(host: str = ESM_HOST, number: int = 1, scheme: str = "https") -> str:
+    return f"{scheme}://{host}{ESM_PATH}41586_2026_11237_MOESM{number}_ESM.pdf"
+
+
+class TestSupplementaryFilesOnTheSpringerStaticHost:
+    """An attachment host is named by the publisher's profile, one exact host at a time."""
+
+    @pytest.mark.parametrize("page", [NATURE_PAGE, CMU_NATURE_PAGE])
+    def test_the_three_real_supplements_are_fetched_by_the_extension_without_cookies(self, page):
+        """Positive control: where the file is fetched from, and with whose session."""
+
+        urls = [_esm(number=n) for n in (1, 2, 3)]
+        result = _effective(urls, page=page)
+        assert result["profile"] == "nature"
+        for url, decision in zip(urls, result["decisions"], strict=True):
+            assert decision["allowed"] is True, url
+            assert decision["where"] == "extension", url
+            assert decision["credentials"] == "omit", url
+            assert decision["reason"] == "profile_origin", url
+            assert decision["url"] == url
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            f"{ESM_HOST}.evil.example",    # the allowed name as a prefix of someone else's
+            f"evil-{ESM_HOST}",            # the allowed name as a suffix of someone else's
+            "static-content-springer.com",  # one character off
+            f"cdn.{ESM_HOST}",             # a subdomain: the entry is one host, not a wildcard
+            "link.springer.com",           # a sibling host under the same registrable domain
+            "springer.com",
+            "downloads.example.org",       # an unrelated host
+        ],
+    )
+    def test_a_confusable_host_is_still_off_origin(self, host):
+        result = _effective([_esm(host)], page=NATURE_PAGE)
+        [decision] = result["decisions"]
+        assert result["profile"] == "nature"
+        assert decision["allowed"] is False, host
+        assert decision["reason"] == "off_origin", host
+
+    def test_the_allowed_host_as_userinfo_of_another_is_refused(self):
+        """`https://<allowed host>@evil.example/...` is a host nobody named. Joined
+        from pieces so the literal does not look like a credential to a scanner."""
+
+        url = "https://" + ESM_HOST + "@" + "evil.example" + ESM_PATH + "x.pdf"
+        [decision] = _effective([url], page=NATURE_PAGE)["decisions"]
+        assert decision["allowed"] is False
+        assert decision["reason"] == "credentials_in_url"
+
+    def test_plaintext_to_the_allowed_host_is_still_refused(self):
+        [decision] = _effective([_esm(scheme="http")], page=NATURE_PAGE)["decisions"]
+        assert decision["allowed"] is False
+        assert decision["reason"] == "insecure_scheme"
+
+    @pytest.mark.parametrize(
+        ("page", "profile"),
+        [
+            ("https://www.nejm.org/doi/full/10.1056/NEJMoa2600001", "nejm"),
+            ("https://some-journal.example/article/1", "generic"),
+        ],
+    )
+    def test_a_profile_that_does_not_name_the_host_still_refuses_it(self, page, profile):
+        """The host belongs to Nature's profile, not to the registry at large."""
+
+        result = _effective([_esm()], page=page)
+        [decision] = result["decisions"]
+        assert result["profile"] == profile
+        assert decision["allowed"] is False
+        assert decision["reason"] == "off_origin"
+
+    def test_the_host_is_not_an_asset_origin_so_inline_assets_are_unchanged(self):
+        """Figures and stylesheets go through `assetDecision`, which reads only
+        `asset_origins`. Naming an attachment host must not open that door."""
+
+        result = _effective([_esm()], page=NATURE_PAGE, decide="assetDecision")
+        [decision] = result["decisions"]
+        assert result["profile"] == "nature"
+        assert decision["allowed"] is False
+        assert decision["reason"] == "off_origin"
+
+    def test_nature_still_fetches_the_video_hosts_it_inherited_from_the_generic_profile(self):
+        """A profile's own `attachment_origins` replaces the generic list. Naming
+        the Springer host without restating these would have dropped them."""
+
+        urls = [
+            "https://cdn.jwplayer.com/v2/media/AbCd1234",
+            "https://cdn.jwplatform.com/videos/AbCd1234.mp4",
+        ]
+        result = _effective(urls, page=NATURE_PAGE)
+        assert result["profile"] == "nature"
+        assert [d["allowed"] for d in result["decisions"]] == [True, True]
+        assert {d["where"] for d in result["decisions"]} == {"extension"}
+        assert {d["credentials"] for d in result["decisions"]} == {"omit"}
 
 
 class TestReaderLink:
