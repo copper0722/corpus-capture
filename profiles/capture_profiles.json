@@ -652,6 +652,45 @@
         "cdn.ncbi.nlm.nih.gov",
         "*.ncbi.nlm.nih.gov"
       ]
+    },
+    {
+      "id": "oup",
+      "display_name": "Oxford Academic (Silverchair)",
+      "host_patterns": [
+        "academic.oup.com"
+      ],
+      "article_container_selectors": [
+        ".widget-ArticleFulltext",
+        ".article-body"
+      ],
+      "figure_selectors": [
+        ".fig-section",
+        ".table-wrap",
+        ".footnote-compatibility"
+      ],
+      "caption_selectors": [
+        ".label",
+        ".fig-caption",
+        ".table-caption",
+        ".caption"
+      ],
+      "asset_origins": [
+        "oup.silverchair-cdn.com"
+      ],
+      "unnumbered_asset_patterns": [
+        "il1.",
+        "il2.",
+        "il3.",
+        "il4.",
+        "il5.",
+        "il6.",
+        "il7.",
+        "il8.",
+        "il9."
+      ],
+      "status": "supported",
+      "fixture": "fixtures/capture-profiles/oup.html",
+      "notes": "Synthetic skeleton derived from observed Silverchair DOM. Preserve numbered figures, image-backed tables and inline illustrations; retain copyright. Inline il1..il9 series is measured, not a blanket image exemption."
     }
   ]
 }

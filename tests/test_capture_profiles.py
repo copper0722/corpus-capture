@@ -200,3 +200,25 @@ def test_the_status_table_reports_every_profile():
             assert fixture_path(row).is_file()
         if row["status"] == "unsupported":
             assert row["reason"]
+
+
+class TestOUPSilverchair:
+    def test_three_journal_paths_resolve_same_profile(self):
+        for journal in ("eurheartj", "ndt", "ckj"):
+            p = profile_for_url(f"https://academic.oup.com/{journal}/article/1/2/3")
+            assert p["id"] == "oup"
+            assert p["asset_origins"] == ["oup.silverchair-cdn.com"]
+            assert p["article_container_selectors"][0] == ".widget-ArticleFulltext"
+    def test_other_host_does_not_claim_oup(self):
+        assert profile_for_url("https://academic.oup.com.example.org/ndt/article/1")["id"] != "oup"
+
+
+def test_oup_fixture_preserves_figure_table_image_and_inline_asset():
+    from corpus_capture.figure_manifest import build_figure_manifest
+    p = profile_for_url("https://academic.oup.com/eurheartj/article/1")
+    html = fixture_path(p).read_text()
+    m = build_figure_manifest(html, profile=p, base_url="https://academic.oup.com")
+    assert len(m.figures) == 3
+    assert any(f.label == "Figure 1" for f in m.figures)
+    assert all("pdf.svg" not in f.asset_url for f in m.figures)
+    assert "Synthetic copyright notice" in html
