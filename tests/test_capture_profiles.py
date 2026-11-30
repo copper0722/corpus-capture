@@ -222,3 +222,12 @@ def test_oup_fixture_preserves_figure_table_image_and_inline_asset():
     assert any(f.label == "Figure 1" for f in m.figures)
     assert all("pdf.svg" not in f.asset_url for f in m.figures)
     assert "Synthetic copyright notice" in html
+
+
+def test_oup_multiple_unnumbered_table_graphics_are_not_lost():
+    from corpus_capture.figure_manifest import build_figure_manifest
+    p = profile_for_url("https://academic.oup.com/ndt/article/1")
+    html = '<div class="widget-ArticleFulltext"><div class="table-wrap">' + ''.join(f'<div class="fig-graphic" id="image{i}"><img src="https://oup.silverchair-cdn.com/m_synthetic_ufig{i}.jpeg" alt="Illustration"></div>' for i in (4,5)) + '</div></div>'
+    m = build_figure_manifest(html, profile=p, base_url="https://academic.oup.com")
+    assert len(m.figures) == 2
+    assert len({x.asset_url for x in m.figures}) == 2

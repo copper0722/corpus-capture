@@ -666,7 +666,8 @@
       "figure_selectors": [
         ".fig-section",
         ".table-wrap",
-        ".footnote-compatibility"
+        ".footnote-compatibility",
+        ".fig-graphic"
       ],
       "caption_selectors": [
         ".label",
@@ -686,11 +687,12 @@
         "il6.",
         "il7.",
         "il8.",
-        "il9."
+        "il9.",
+        "_ufig"
       ],
       "status": "supported",
       "fixture": "fixtures/capture-profiles/oup.html",
-      "notes": "Synthetic skeleton derived from observed Silverchair DOM. Preserve numbered figures, image-backed tables and inline illustrations; retain copyright. Inline il1..il9 series is measured, not a blanket image exemption."
+      "notes": "Synthetic skeleton derived from observed Silverchair DOM. Preserve numbered figures, image-backed tables and inline illustrations; retain copyright. Inline il1..il9 series is measured, not a blanket image exemption. NDT uses _ufig for unnumbered substantive table illustrations, retained individually."
     }
   ]
 }
